@@ -9,16 +9,55 @@ from pharmacy_functions import FUNCTION_MAP
 load_dotenv()
 
 
+import ssl
+import certifi
+import urllib.parse
+import re
+
+def _make_tls_context(extra_ca: str | None = None) -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    # Start from public roots bundled by certifi
+    ctx.load_verify_locations(cafile=certifi.where())
+    if extra_ca:
+        try:
+            ctx.load_verify_locations(cafile=extra_ca)
+        except Exception as e:
+            raise RuntimeError(f"Failed to load EXTRA_CA {extra_ca}: {e}")
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
 def sts_connect():
     api_key = os.getenv("DEEPGRAM_API_KEY")
     if not api_key:
         raise Exception("DEEPGRAM_API_KEY not found")
 
-    sts_ws = websockets.connect(
-        "wss://agent.deepgram.com/v1/agent/converse",
-        subprotocols=["token", api_key]
+    # Allow override via env; defaults to Deepgram STS
+    url = os.getenv("STS_URL", "wss://agent.deepgram.com/v1/agent/converse")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not host or re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", host):
+        raise RuntimeError(f"STS_URL must be wss://<hostname>/..., got: {url}")
+
+    # Optional corporate/root CA for TLS inspection or self-signed dev
+    extra_ca = os.getenv("EXTRA_CA")  # path to PEM if you need it
+
+    # Be explicit about trust; this avoids weird system bundle issues
+    ssl_ctx = _make_tls_context(extra_ca)
+
+    # Helpful debug prints (remove later)
+    print(f"[STS] Connecting to: {url}  (host={host})")
+    print(f"[STS] Using cert bundle: {certifi.where()}")
+    if extra_ca:
+        print(f"[STS] EXTRA_CA: {extra_ca}")
+
+    return websockets.connect(
+        url,
+        subprotocols=["token", api_key],
+        ssl=ssl_ctx,
+        open_timeout=10,
+        close_timeout=5,
+        max_size=None,
     )
-    return sts_ws
 
 
 def load_config():
